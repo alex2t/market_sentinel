@@ -1,0 +1,10 @@
+# Ignore specific documentation files
+doc/CLAUDE_CODE_N8N_PROMPTS.md
+doc/claude_code_web_prompt.md
+doc/database-cost-analysis.docx
+doc/PM_PLUGIN_GUIDE.md
+doc/LESSONS_LEARNED.md
+web/.claude/claude.md
+n8n/.claude/claude.md
+.claude/claude.md
+dashboard-mockup.html

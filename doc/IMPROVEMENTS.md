@@ -1,572 +1,217 @@
-# Market Sentinel - Improvements & Enhancements
+# Market Sentinel — Improvements & Enhancement Tracker
 
-**Purpose**: Document external feedback, enhancement ideas, and planned improvements beyond base PRD  
-**Last Updated**: February 9, 2026  
-**Status**: Review & Prioritization Phase
+> Planned improvements beyond the core 8-week build, prioritised by impact and feasibility. Each improvement references the relevant PRD section and includes implementation notes.
 
 ---
 
-## HOW TO USE THIS DOCUMENT
+## Priority 1: High Impact, Near-Term
 
-This document captures:
-- External feedback on the PRD
-- Enhancement opportunities identified during development
-- Nice-to-have features beyond MVP scope
-- Technical improvements for production readiness
+### 1.1 Automated Social Distribution (Twitter/X)
 
-**Integration with PRD:**
-- PRD.md = Core product vision (unchanged)
-- IMPROVEMENTS.md = Evolution and refinements (this document)
-- Review quarterly to re-prioritize based on learnings
+**PRD reference**: §11 Future Roadmap, item 1
+**Phase**: Post-launch (after 7-day hands-off test passes)
 
----
+**What**: n8n workflow that takes the daily brief and automatically posts a tweet thread summarising the key insights. Claude generates platform-appropriate copy — concise, hashtag-optimised, with key data points.
 
-# EXTERNAL FEEDBACK
+**Implementation**:
+- New n8n workflow: `distribute-twitter` — triggers after `generate-brief` completes
+- Claude Haiku call to reformat the brief into 3–5 tweets (280 chars each)
+- HTTP Request node → Twitter API v2 (free tier: 1,500 tweets/month — more than enough for daily threads)
+- Include key metrics: top divergence, BTC price, confidence score, Fear & Greed
+- Schedule: 08:00 AM, 25 minutes after the brief is ready
 
-## Source: Gemini AI Review (February 9, 2026)
+**Cost**: Free (Twitter API v2 free tier). Claude Haiku for reformatting: ~$0.01/day.
 
-### Review Context
-Gemini AI reviewed the complete PRD and provided technical feedback focused on production readiness, cost optimization, and enterprise-grade quality. Feedback emphasizes leveraging PayPal/Trusteer enterprise experience.
+**Risk**: Twitter API access and rate limits change frequently. Build with graceful degradation — if posting fails, log the error and continue. The brief still exists on the dashboard regardless.
 
----
+### 1.2 Email Newsletter
 
-## 1. DATA VALIDATION & INTEGRITY
+**PRD reference**: §11 Future Roadmap, item 2
+**Phase**: Post-launch
 
-### Feedback Summary
-**The "Integration Engineer" Edge - Technical Rigor**
+**What**: Automated daily or weekly email digest sent to subscribers with the daily brief, top divergences, and market summary.
 
-Since you worked at PayPal, you know that Data Integrity is everything.
+**Implementation**:
+- New n8n workflow: `distribute-email` — triggers after `generate-brief`
+- HTML email template with dark theme matching the dashboard aesthetic
+- Transactional email service: SendGrid free tier (100 emails/day) or Resend
+- Subscriber management: simple SQLite table (`email_subscribers`) or a lightweight form
+- Unsubscribe link in every email (CAN-SPAM compliance)
+- Weekly digest option: n8n Cron trigger on Sundays, summarising the week's briefs
 
-**The "Ground Truth" Problem**: LLMs are great at summarizing, but they can hallucinate numbers. Gemini recommends adding a Data Validation Step in Phase 1. Before the AI "Synthesizer Agent" writes the brief, a Python script should cross-reference the price data from CoinCap against Binance. If they differ by >1%, the AI should flag "Data Ambiguity" in the confidence score.
+**Cost**: Free at low volume (SendGrid free tier). Scales to $15–20/month at 1,000+ subscribers.
 
-**Rate Limiting & Retries**: In your Technical Architecture (Section 5), explicitly mention how you handle API failures. For a former PayPal engineer, showing a robust "Retry with Exponential Backoff" logic in your n8n workflows will prove you build production-ready systems, not just prototypes.
+### 1.3 Semantic Search on Dashboard
 
-### Implementation Plan
+**PRD reference**: §8 Database Architecture (Qdrant collections)
+**Phase**: Phase 2 (Weeks 5–6 in Roadmap)
 
-#### Enhancement 1A: Cross-Source Price Validation
-**Priority**: High  
-**Target Phase**: Phase 1 Week 2 or Phase 2 Week 1  
-**Effort Estimate**: 4-6 hours
+**What**: Search bar on the dashboard that finds semantically similar briefs, articles, or divergences. Users type natural language queries like "when did ETH have a similar bearish pattern?" and get relevant historical results.
 
-**Technical Approach**:
-```
-Data Flow:
-1. Fetch price from CoinCap API
-2. Fetch same coin price from Binance API (parallel request)
-3. Calculate variance: |CoinCap - Binance| / average
-4. If variance > 1%: Flag as "Data Ambiguity"
-5. Pass ambiguity flag to confidence scoring algorithm
-6. Display in dashboard: "⚠️ Price data variance detected"
-```
+**Implementation**:
+- Node.js endpoint: `/sentinel/api/search?q=...`
+- Generate embedding for query text (same model used for storing embeddings)
+- Query Qdrant with vector similarity search, filtered by optional params (date range, coin, confidence threshold)
+- Display results as a list of matching briefs/articles with similarity scores
+- UI: search bar in the header, results overlay or dedicated search page
 
-**Implementation Details**:
-- Add validation function to data fetcher module
-- Store validation results in database (new column: `price_validation_status`)
-- Modify confidence scoring to reduce score by 10-15 points if ambiguity detected
-- Dashboard UI: Show data source agreement indicator
-
-**Success Criteria**:
-- [ ] Validation runs on every data collection cycle
-- [ ] Ambiguity flags appear in confidence breakdown
-- [ ] >99% of price validations complete successfully
-- [ ] Variance threshold configurable (1% default)
-
-**Rationale**:
-- Demonstrates PayPal-level data integrity standards
-- Prevents AI hallucinations from compounding bad data
-- Shows understanding of production data quality requirements
-- Interview talking point: "Multi-source validation before AI processing"
-
-**Cost Impact**: Minimal (Binance API is free)  
-**Performance Impact**: +200ms per data collection cycle (negligible)
+**Cost**: Zero incremental (Qdrant self-hosted, embedding model already running for daily pipeline).
 
 ---
 
-#### Enhancement 1B: Retry Logic with Exponential Backoff
-**Priority**: High  
-**Target Phase**: Phase 1 Week 1 (during n8n setup)  
-**Effort Estimate**: 2-3 hours
+## Priority 2: Medium Impact, Phase 2–3
 
-**Technical Approach**:
-```
-Retry Strategy (per API endpoint):
-- Attempt 1: Immediate
-- Attempt 2: Wait 2 seconds (if failed)
-- Attempt 3: Wait 4 seconds (if failed)
-- Attempt 4: Wait 8 seconds (if failed)
-- After 4 failures: Log error, send alert, continue with available data
-```
+### 2.1 Cross-Source Price Validation
 
-**Implementation Details**:
-- Configure in n8n "HTTP Request" nodes:
-  - Enable "Retry On Fail"
-  - Set retry times: 3
-  - Use "Error Workflow" for persistent failures
-- Python fallback: Use `tenacity` library for retry decorators
-- Monitoring: Track API failure rates in separate log table
+**PRD reference**: §6 Data Sources (CoinCap + Binance)
+**Architecture reference**: Decision 5
 
-**Success Criteria**:
-- [ ] All n8n API calls have retry configured
-- [ ] Exponential backoff timing verified in logs
-- [ ] Alert system triggers after 3 consecutive failures
-- [ ] System gracefully degrades (continues with partial data)
+**What**: Compare prices from CoinCap and Binance for every tracked coin. Flag when variance exceeds 1%. This catches API errors, stale data, or exchange-specific price anomalies.
 
-**Rationale**:
-- Production systems must handle transient failures
-- PayPal/Trusteer experience = resilience and reliability
-- Shows understanding of distributed systems challenges
-- Prevents single API failure from breaking entire pipeline
+**Implementation**:
+- Already designed into `collect-prices` workflow
+- n8n Code node compares CoinCap price vs Binance price per coin
+- If variance > 1%: set `price_validation_status = 'flagged'` in `market_data` table
+- If variance > 5%: trigger Telegram alert (likely data error, not real market movement)
+- Dashboard System Health page shows validation status per coin
 
-**Cost Impact**: None  
-**Reliability Impact**: Estimated 95% → 99.5% uptime improvement
+**Impact**: Prevents the daily brief from citing incorrect prices. A 5% data error in BTC price could generate a false divergence signal.
 
----
+### 2.2 Weighted Confidence Formula (v2)
 
-## 2. AI OPTIMIZATION & COST EFFICIENCY
+**PRD reference**: §4.3 Confidence Scoring
+**Phase**: Phase 2
 
-### Feedback Summary
-**Strengthening the AI Logic - The "Brain"**
+**What**: Replace the simple High/Medium/Low labels with a weighted numerical formula: 30% data volume + 25% source diversity + 25% historical accuracy + 20% recency.
 
-**Context Window Management**: In Phase 2, as you store 30+ days of data, don't just dump all text into Claude. Use "Summarized Memory." Instead of sending 100 raw tweets, send the AI the top 5 themes already extracted by a previous step. This reduces costs and improves the accuracy of the "Divergence Detection."
+**Implementation**:
+- n8n Code node in `generate-brief` workflow calculates the weighted score
+- Data volume: count of data points collected today (normalised 0–100)
+- Source diversity: number of distinct source categories (price, sentiment, news, on-chain, Fear & Greed) out of 5
+- Historical accuracy: rolling accuracy of past divergence predictions (requires tracking — see §2.3)
+- Recency: age of oldest data point used (< 6h = 100, < 12h = 75, < 24h = 50, > 24h = 25)
+- Output: integer 0–100 stored in `daily_briefs.confidence_score`
 
-**The "Small Model" Hack**: To save money and show optimization skills, consider using a smaller, cheaper model (like GPT-4o-mini or Llama 3) for the initial sentiment scoring of individual tweets, and save Claude 3.5 Sonnet for the "Executive Synthesis." This shows you understand AI cost-efficiency.
+**Impact**: More trustworthy confidence scores. Users can calibrate their decision-making based on a transparent, reproducible formula rather than a subjective label.
 
-### Implementation Plan
+### 2.3 Historical Accuracy Tracking
 
-#### Enhancement 2A: Two-Stage AI Processing
-**Priority**: Medium  
-**Target Phase**: Phase 2 Week 2  
-**Effort Estimate**: 8-10 hours
+**PRD reference**: §11 Future Roadmap, item 5
+**Phase**: Phase 2–3 (requires 30+ days of data)
 
-**Technical Approach**:
-```
-Current (Phase 1):
-[100 raw Reddit posts] → Claude Sonnet → Summary
-Token cost: ~5,000 input tokens = $0.015 per analysis
+**What**: Compare past divergence signals against actual price outcomes. Did a "bullish divergence" signal on BTC actually precede a price increase?
 
-Optimized (Phase 2):
-Stage 1: [100 Reddit posts] → GPT-4o-mini → [Top 5 themes + sentiment scores]
-         Token cost: ~4,000 tokens = $0.0006
-Stage 2: [Top 5 themes] → Claude Sonnet → Executive synthesis
-         Token cost: ~800 tokens = $0.0024
-Total: $0.003 per analysis (80% cost reduction)
-```
+**Implementation**:
+- New SQLite table: `divergence_outcomes`
+- Daily job: for each divergence detected 3, 7, and 14 days ago, check what actually happened to the price
+- Score: correct direction = +1, wrong direction = -1, inconclusive (< 2% move) = 0
+- Rolling accuracy percentage displayed on System Health page
+- Feed accuracy data back into confidence formula (§2.2)
 
-**Implementation Details**:
-- Add OpenAI API integration (GPT-4o-mini)
-- Create "theme extraction" prompt for GPT-4o-mini
-- Store intermediate themes in database
-- Pass processed themes to Claude for final synthesis
-- A/B test quality: full Claude vs. hybrid approach
+**Impact**: This is the difference between "AI-generated market noise" and "AI that gets better over time." Even a 55% accuracy rate on divergence direction would be meaningful. Tracking it publicly (on the dashboard) builds credibility.
 
-**Stage 1 Prompt (GPT-4o-mini)**:
-```
-Extract the top 5 themes from these Reddit posts about crypto:
-[posts]
+### 2.4 Expanded Coin Coverage
 
-For each theme:
-- Theme name (2-3 words)
-- Sentiment (positive/negative/neutral)
-- Number of mentions
-- Representative quote (one sentence)
+**PRD reference**: §4.1 Daily Intelligence Brief
+**Roadmap reference**: Phase 2, Week 6
 
-Output JSON only.
-```
+**What**: Expand from 6 tracked coins (BTC, ETH, SOL, AVAX, ADA, DOT) to 10–15, including trending altcoins.
 
-**Stage 2 Prompt (Claude Sonnet)**:
-```
-Based on these pre-extracted themes:
-[themes from Stage 1]
+**Implementation**:
+- Update `collect-prices` workflow to fetch more coins from CoinCap (single API call covers all)
+- Update `scrape-reddit` to monitor additional subreddits (r/solana, r/algorand, etc.)
+- Update `scrape-news` cheerio selectors to detect mentions of new coins
+- Add a config table in SQLite (`tracked_coins`) so coin list can be updated without editing workflows
+- Update dashboard market snapshot table to handle variable coin count (scrollable)
 
-Generate executive summary focusing on divergences and opportunities.
-```
-
-**Success Criteria**:
-- [ ] Two-stage pipeline implemented and tested
-- [ ] Quality metrics: <5% degradation vs. single-stage
-- [ ] Cost savings: >70% reduction verified
-- [ ] A/B test completed with 20 sample days
-
-**Rationale**:
-- Shows cost-conscious AI engineering
-- Demonstrates understanding of model capabilities hierarchy
-- Common pattern in production AI systems
-- Interview talking point: "Multi-model orchestration for cost optimization"
-
-**Cost Impact**: 70-80% reduction in AI processing costs  
-**Quality Impact**: Minimal (if prompts well-designed)
+**Cost**: Zero — CoinCap returns all coins in a single API call. More Reddit subreddits add marginal scraping time (< 30s per subreddit).
 
 ---
 
-#### Enhancement 2B: Summarized Memory for Historical Context
-**Priority**: Medium  
-**Target Phase**: Phase 2 Week 3  
-**Effort Estimate**: 6-8 hours
+## Priority 3: Lower Impact, Future
 
-**Technical Approach**:
-```
-Instead of:
-Claude receives: [30 days of full briefs = 15,000 tokens]
+### 3.1 Multi-Coin Watchlists (User-Configurable)
 
-Use:
-Claude receives: [Weekly summaries of 30 days = 2,000 tokens]
-```
+**PRD reference**: §11 Future Roadmap, item 3
 
-**Implementation Details**:
-- Create weekly digest function that summarizes 7 days into 300 tokens
-- Store digests in separate table: `weekly_summaries`
-- When querying historical context, send digests not raw data
-- Monthly meta-summary (4 weekly summaries → 1 monthly)
+**What**: Let users configure which coins they want to track rather than a fixed list.
 
-**Weekly Summary Structure**:
-```json
-{
-  "week": "Feb 1-7, 2026",
-  "market_trend": "Bullish consolidation",
-  "divergences_detected": 3,
-  "top_movers": ["BTC +8%", "ETH +12%"],
-  "dominant_narrative": "ETF inflows driving momentum",
-  "accuracy": "2/3 divergences predicted correctly"
-}
-```
+**Implementation**: Requires user accounts or at minimum a cookie/localStorage-based preference system. The backend already tracks multiple coins — this is primarily a frontend feature (dropdown selector, save preferences, filter dashboard to selected coins).
 
-**Success Criteria**:
-- [ ] Weekly digest generation automated
-- [ ] Historical queries use digests not raw data
-- [ ] Token usage for historical context: <2,000 tokens
-- [ ] Quality check: Summaries retain key information
+**Dependency**: Low priority until there are multiple users. For a single-user system, editing the `tracked_coins` table directly is sufficient.
 
-**Rationale**:
-- Prevents context window bloat in Phase 3
-- Scalable approach for 90+ days of history
-- Shows understanding of LLM token economics
-- Enables longer historical analysis without cost explosion
+### 3.2 Intra-Day Alerts
 
-**Cost Impact**: 80% reduction in historical context tokens  
-**Scalability**: Enables 12+ months of history vs. 30 days max
+**PRD reference**: §11 Future Roadmap, item 4
 
----
+**What**: Move from daily cadence to event-driven alerts when significant divergences are detected mid-day.
 
-## 3. QUALITY ASSURANCE & TESTING
+**Implementation**: Run a lightweight version of the pipeline every 4–6 hours. Only the `collect-prices`, `scrape-reddit`, and `detect-divergences` workflows need to run (skip news, skip full brief generation). If a high-confidence divergence is detected, send Telegram alert immediately.
 
-### Feedback Summary
-**Professional "Career" Tweaks**
+**Trade-off**: More API calls (~3x daily cost), more complexity (partial pipeline runs), and more noise (intra-day signals are noisier than daily aggregates). Worth building only after the daily system proves reliable for 30+ days.
 
-**Evaluation Framework (LLM-as-a-Judge)**: To really impress an AI hiring manager, add a section on how you test the AI. Create a small "Golden Set" of 10 historical days where you know a divergence happened. Periodically run your agents against this set to ensure they still catch the signals. This is called Evals, and it is the hottest topic in AI engineering right now.
+### 3.3 Weekly and Monthly Digests
 
-### Implementation Plan
+**PRD reference**: §11 Future Roadmap, item 7
 
-#### Enhancement 3A: Golden Set Evaluation Framework
-**Priority**: High  
-**Target Phase**: Phase 2 Week 4  
-**Effort Estimate**: 10-12 hours
+**What**: Automated summaries spanning longer time windows. A weekly digest would summarise 7 daily briefs into key trends, recurring divergences, and accuracy of past signals.
 
-**Technical Approach**:
-```
-Golden Set Creation:
-1. Manually identify 10 historical cases (Jan-Feb 2026)
-   - 3 bullish divergences (confirmed by price recovery)
-   - 3 negative divergences (confirmed by price drop)
-   - 2 narrative shifts (confirmed by momentum)
-   - 2 false signals (looked like divergence but wasn't)
+**Implementation**:
+- New n8n workflow: `generate-weekly-digest` — Cron Sunday 08:00 AM
+- SQLite query: last 7 daily briefs + all divergences from the week
+- Claude Sonnet call: synthesise into a 300-word weekly summary
+- Store in `weekly_summaries` table (already defined in schema)
+- Display on History page with a "Weekly" filter option
 
-2. Document expected outputs for each case
+**Cost**: One additional Sonnet call per week (~$0.05/week = $0.20/month).
 
-3. Run current agents against golden set weekly
+### 3.4 API Access for Third-Party Integration
 
-4. Measure accuracy: % correctly identified
+**PRD reference**: §11 Future Roadmap, item 8
 
-5. Alert if accuracy drops below threshold
-```
+**What**: Expose Market Sentinel data via REST endpoints for integration with Notion, Slack, Telegram bots, or other tools.
 
-**Golden Set Structure**:
-```json
-{
-  "case_id": "2026-01-15-BTC-bullish",
-  "date": "2026-01-15",
-  "coin": "BTC",
-  "divergence_type": "bullish",
-  "context": {
-    "price_24h": -4.2,
-    "sentiment_change": +18,
-    "outcome_7d": +12.3
-  },
-  "expected_detection": true,
-  "expected_confidence": ">75%",
-  "actual_result": null,
-  "last_tested": null
-}
-```
+**Implementation**: The JSON API endpoints already exist (`/sentinel/api/brief/:date`, `/sentinel/api/divergences`). This improvement adds API key authentication, rate limiting, and documentation (OpenAPI/Swagger spec).
 
-**Evaluation Pipeline**:
-- Weekly cron job runs agents against golden set
-- Compare actual vs. expected outputs
-- Calculate metrics:
-  - Precision: % of detected divergences that were real
-  - Recall: % of real divergences that were detected
-  - F1 Score: Harmonic mean of precision and recall
-- Store results in `evaluation_history` table
-- Dashboard shows accuracy trends over time
+**Dependency**: Only useful if there's demand from external tools. Low priority for a single-user system.
 
-**Success Criteria**:
-- [ ] Golden set of 10 cases documented
-- [ ] Automated evaluation pipeline running weekly
-- [ ] Target accuracy: 80%+ on golden set
-- [ ] Alert triggers if accuracy drops below 70%
-- [ ] Accuracy trends visible in dashboard
+### 3.5 Automated LinkedIn / Other Social Platforms
 
-**Rationale**:
-- "Evals" is cutting-edge in AI engineering (Gemini's insight)
-- Demonstrates systematic approach to AI quality
-- Shows understanding of AI testing methodologies
-- Interview gold: "Built evaluation framework before scaling"
-- Prevents "prompt drift" (quality degradation over time)
+**PRD reference**: §11 Future Roadmap, item 1 (extension)
 
-**Cost Impact**: ~$1/month (running evals weekly)  
-**Quality Impact**: Ensures consistent performance over time
+**What**: Extend the social distribution pipeline beyond Twitter to LinkedIn, Telegram channels, Discord bots, and other communities.
+
+**Implementation**: Each platform gets its own n8n workflow (or a branch within the `distribute-brief` workflow). Claude adapts the brief content for each platform's format and audience expectations — LinkedIn posts are longer and more professional; Telegram messages are shorter and more direct; Discord embeds support rich formatting.
+
+**Trade-off**: Each platform adds maintenance overhead (API changes, auth tokens, format requirements). Add one at a time based on where the audience actually is.
+
+### 3.6 Multi-Agent Architecture
+
+**PRD reference**: §11 Future Roadmap, item 9
+**Architecture reference**: Decision cut (What Was Cut)
+
+**What**: Replace the single-prompt pipeline with specialised analyst agents — a sentiment agent, a technical analysis agent, a risk agent — each generating their own analysis, then a synthesis agent combining them into the final brief.
+
+**Why deferred**: The current single-prompt approach (Haiku for classification, Sonnet for synthesis) produces equivalent output at much lower cost and complexity. Multi-agent adds value only when the daily brief needs deeper, multi-perspective analysis — e.g., if the product expands to cover equities, forex, or commodities alongside crypto.
+
+**Revisit when**: The daily brief quality plateaus and users request deeper analysis, or when the product expands beyond crypto markets.
 
 ---
 
-#### Enhancement 3B: Performance Regression Detection
-**Priority**: Low  
-**Target Phase**: Phase 3 or 4  
-**Effort Estimate**: 4-6 hours
+## Improvement Tracking
 
-**Technical Approach**:
-- Track key metrics daily: analysis quality, confidence calibration
-- Statistical process control: Flag if 3 consecutive days below baseline
-- Root cause analysis when regression detected
-
-**Success Criteria**:
-- [ ] Baseline metrics established
-- [ ] Automated regression alerts configured
-- [ ] Runbook for investigating quality drops
-
----
-
-## 4. USER EXPERIENCE & TRANSPARENCY
-
-### Feedback Summary
-**UI/UX for "Active Alex"**: In your Streamlit dashboard, add a "Sources" dropdown for every insight. If the AI says sentiment is bullish, the user should be able to click and see the top 3 Reddit threads that led to that conclusion. Traceability is what separates institutional tools from "black box" hype bots.
-
-### Implementation Plan
-
-#### Enhancement 4A: Source Traceability UI
-**Priority**: Medium  
-**Target Phase**: Phase 2 Week 5  
-**Effort Estimate**: 6-8 hours
-
-**Technical Approach**:
-```
-Dashboard Enhancement:
-
-Before:
-"ETH showing bullish divergence (Confidence: 78%)"
-
-After:
-"ETH showing bullish divergence (Confidence: 78%)"
-[View Sources ▼]
-  Price Data:
-    - CoinCap: $3,245 (-3.2%)
-    - Binance: $3,248 (-3.1%)
-  
-  Sentiment Signals:
-    - Reddit: r/ethereum "Staking rewards post-merge" (+450 upvotes)
-    - Reddit: r/cryptocurrency "ETH undervalued vs BTC" (+320 upvotes)
-    - News: CoinDesk "Ethereum institutional adoption grows"
-  
-  On-Chain:
-    - Whale wallet 0x7a3... accumulated 5,000 ETH
-    - Exchange outflows: +12% (accumulation)
-```
-
-**Implementation Details**:
-- Store source URLs/IDs alongside analysis in database
-- New table: `analysis_sources` (links analysis to data points)
-- Streamlit expandable sections for each insight
-- Click-through links to original Reddit posts, news articles
-- Show data timestamps for recency verification
-
-**Dashboard Mockup**:
-```python
-# Streamlit implementation
-with st.expander("View Sources for ETH Bullish Divergence"):
-    st.subheader("Price Data")
-    st.write("CoinCap: $3,245 (-3.2%) at 7:05 AM")
-    st.write("Binance: $3,248 (-3.1%) at 7:05 AM")
-    
-    st.subheader("Top Sentiment Signals")
-    st.markdown("[Reddit: Staking rewards discussion](reddit_url)")
-    st.markdown("[CoinDesk: Institutional adoption](article_url)")
-    
-    st.subheader("On-Chain Activity")
-    st.write("Whale wallet: [0x7a3...](etherscan_url)")
-```
-
-**Success Criteria**:
-- [ ] Every insight has "View Sources" expandable
-- [ ] Sources include clickable links to originals
-- [ ] Data timestamps shown for recency verification
-- [ ] UI is clean and not cluttered
-- [ ] User testing: 5/5 users can verify claims
-
-**Rationale**:
-- Institutional-grade transparency (vs. "black box")
-- Builds user trust in AI recommendations
-- Enables users to do own research from starting points
-- Demonstrates understanding of responsible AI UX
-- Interview talking point: "Explainable AI through source tracing"
-
-**Cost Impact**: None  
-**User Trust Impact**: Significant improvement
-
----
-
-#### Enhancement 4B: Confidence Score Breakdown Visualization
-**Priority**: Low  
-**Target Phase**: Phase 3  
-**Effort Estimate**: 4 hours
-
-**Technical Approach**:
-- Visual breakdown of confidence score components
-- Radar chart showing: data volume, source diversity, recency, historical accuracy
-- Color-coded indicators for each component
-
-**Success Criteria**:
-- [ ] Visual confidence breakdown in dashboard
-- [ ] Users can see which factors lower/raise confidence
-
----
-
-## 5. PRODUCTION READINESS ENHANCEMENTS
-
-### Additional Improvements Beyond Gemini Feedback
-
-#### Enhancement 5A: Automated Data Quality Monitoring
-**Priority**: Medium  
-**Target Phase**: Phase 3  
-**Effort Estimate**: 6-8 hours
-
-**Technical Approach**:
-- Daily data quality checks: missing data, outliers, staleness
-- Automated alerts when data quality degrades
-- Dashboard showing data health metrics
-
-**Success Criteria**:
-- [ ] Data quality score calculated daily
-- [ ] Alerts trigger for anomalies
-- [ ] Historical data quality trends visible
-
----
-
-#### Enhancement 5B: API Cost Monitoring Dashboard
-**Priority**: Low  
-**Target Phase**: Phase 3 or 4  
-**Effort Estimate**: 3-4 hours
-
-**Technical Approach**:
-- Track daily API costs (Claude, OpenAI, others)
-- Visualize cost trends
-- Alert if approaching budget limits
-
-**Success Criteria**:
-- [ ] Daily cost tracking automated
-- [ ] Budget alerts configured
-- [ ] Cost attribution by feature
-
----
-
-## PRIORITIZATION FRAMEWORK
-
-### High Priority (Implement in Phase 1-2)
-1. ✅ Cross-Source Price Validation (1A)
-2. ✅ Retry Logic with Exponential Backoff (1B)
-3. ✅ Golden Set Evaluation Framework (3A)
-
-**Rationale**: Production readiness + AI quality assurance = strongest portfolio story
-
-### Medium Priority (Implement in Phase 2-3)
-4. Two-Stage AI Processing (2A)
-5. Summarized Memory (2B)
-6. Source Traceability UI (4A)
-
-**Rationale**: Cost optimization + UX improvements = well-rounded product thinking
-
-### Low Priority (Phase 4 or Post-Launch)
-7. Performance Regression Detection (3B)
-8. Confidence Breakdown Visualization (4B)
-9. Data Quality Monitoring (5A)
-10. API Cost Monitoring (5B)
-
-**Rationale**: Nice-to-haves that enhance polish but not critical for MVP
-
----
-
-## INTEGRATION CHECKLIST
-
-When implementing improvements, update:
-- [ ] ARCHITECTURE.md (technical implementation details)
-- [ ] PHASE_STATUS.md (add tasks to relevant phase)
-- [ ] PROMPTS.md (if prompts need updating)
-- [ ] LESSONS_LEARNED.md (document what worked/didn't)
-- [ ] PRD.md (only if fundamentally changes product vision)
-
----
-
-## IMPACT SUMMARY
-
-### Portfolio & Interview Value
-
-**What This Shows Hiring Managers**:
-1. **Production Engineering Mindset**: Data validation, retry logic, monitoring
-2. **Cost-Conscious AI Development**: Multi-model strategy, token optimization
-3. **Quality-First Approach**: Evaluation framework, golden set testing
-4. **User Trust & Transparency**: Source tracing, explainability
-5. **Iteration Based on Feedback**: Ability to receive and integrate external input
-
-**Interview Talking Points**:
-- "I implemented cross-source validation inspired by PayPal's data integrity standards"
-- "Used two-stage AI processing to reduce costs by 80% without quality loss"
-- "Built an evaluation framework with golden set testing - this is called 'evals' in AI engineering"
-- "Added source traceability to every insight for institutional-grade transparency"
-
-### Cost Impact Summary
-| Enhancement | Cost Change | Quality Impact |
-|-------------|-------------|----------------|
-| Data Validation | +$0 | Prevents bad data compounding |
-| Retry Logic | +$0 | 95% → 99.5% reliability |
-| Two-Stage AI | -80% AI costs | <5% quality change |
-| Summarized Memory | -80% context tokens | Enables longer history |
-| Golden Set Evals | +$1/month | Prevents quality drift |
-| Source Traceability | +$0 | Massive trust improvement |
-
-**Net Effect**: ~70% reduction in AI costs while improving quality and trust
-
----
-
-## NEXT STEPS
-
-### Immediate Actions (This Week)
-1. Review this document with fresh eyes
-2. Prioritize High Priority enhancements for Phase 1-2
-3. Update PHASE_STATUS.md with new tasks
-4. Begin implementing Enhancement 1B (Retry Logic) in n8n setup
-
-### Phase-Specific Integration
-- **Phase 1 Completion**: Add Enhancements 1A, 1B
-- **Phase 2 Start**: Plan for Enhancements 2A, 2B, 3A
-- **Phase 3**: Implement Enhancement 4A + review Medium Priority items
-- **Phase 4**: Polish with Low Priority enhancements as time permits
-
----
-
-**Document Version**: 1.0  
-**Last Updated**: February 9, 2026  
-**Next Review**: End of Phase 1 (Week 2)  
-**Owner**: Alex (Product Manager + Engineer)
-
----
-
-## ACKNOWLEDGMENTS
-
-Special thanks to Gemini AI for technical review and production-focused feedback that significantly strengthened the Market Sentinel architecture and positioned the project for enterprise credibility.
+| ID | Improvement | Priority | Phase | Status | Depends On |
+|---|---|---|---|---|---|
+| 1.1 | Twitter/X auto-posting | P1 | Post-launch | Planned | Twitter API v2 access |
+| 1.2 | Email newsletter | P1 | Post-launch | Planned | SendGrid/Resend account |
+| 1.3 | Semantic search (Qdrant) | P1 | Phase 2 | Planned | Qdrant deployment (Week 6) |
+| 2.1 | Cross-source price validation | P2 | Phase 1 | Designed | Built into collect-prices workflow |
+| 2.2 | Weighted confidence formula | P2 | Phase 2 | Planned | Historical accuracy data (2.3) |
+| 2.3 | Historical accuracy tracking | P2 | Phase 2–3 | Planned | 30+ days of divergence data |
+| 2.4 | Expanded coin coverage | P2 | Phase 2 | Planned | None |
+| 3.1 | Multi-coin watchlists | P3 | Future | Deferred | User accounts or preference system |
+| 3.2 | Intra-day alerts | P3 | Future | Deferred | 30+ days of reliable daily operation |
+| 3.3 | Weekly/monthly digests | P3 | Future | Planned | weekly_summaries table (schema ready) |
+| 3.4 | API access | P3 | Future | Deferred | External demand |
+| 3.5 | LinkedIn / other social | P3 | Future | Deferred | Twitter distribution working first |
+| 3.6 | Multi-agent architecture | P3 | Future | Deferred | Quality plateau on single-prompt approach |
